@@ -6,9 +6,40 @@ import {
 } from 'ask-sdk-core';
 
 import {
+	RequestEnvelope,
 	Response,
 	SessionEndedRequest,
 } from 'ask-sdk-model';
+
+import {
+	set_caller_id,
+	get_caller_id,
+	add_contact_number,
+	get_contact_number,
+	read_json_file,
+	toTitleCase,
+} from './data.js';
+
+import {
+	send_to_mqtt,
+} from './mqtt.js';
+
+const APP_NAME = "Mon Petit Calepin";
+const MSG_HELP_CALL = `Pour composer un numéro, dites 'Ouvrir ${APP_NAME}' puis 'Avec ${APP_NAME}, composer le numéro de Gabriel'.\n`
+const MSG_HELP_ADD = `Pour ajouter un contact, dites par exemple: 'Avec ${APP_NAME}, ajouter le numéro 0607080900 pour Maman'.\n`
+				+ `Pour lister les contacts enregistrés, dites: 'Avec ${APP_NAME}, lister mes contacts'.`;
+				// Pour éditer vos contacts, allez sur https://app.kljh.org/calepin
+const MSG_HELP_CALLER_ID = 
+				`Pour associer un boitier, dites: 'Avec ${APP_NAME}, associer avec mon boîtier DTMF connecté 9753186420'.\n`
+				// + "Pour plus d'informations, allez sur https://app.kljh.org/calepin";
+const MSG_HELP = `Ce skill permet d'utiliser votre ligne fixe à la voix.\n` + MSG_HELP_CALL ;
+
+const MSG_STOP = `Aucun appel en cours.`;
+const MSG_CONTACTS_EMPTY = "Aucun contact enregistré.\n" + MSG_HELP_ADD;
+
+const MSG_ERR_NO_CALLER_ID = "Aucun boitier connecté associé à votre compte Alexa.\n" + MSG_HELP_CALLER_ID;
+const MSG_ERR_CONTACT = "Erreur lors de l'énumération des contacts.";
+const MSG_ERR_NEW_CONTACT = "Erreur lors de l'enregistrement d'un nouveau contact.";
 
 /*
 
@@ -60,12 +91,12 @@ const LaunchRequestHandler : RequestHandler = {
 		return request.type === 'LaunchRequest';
 	},
 	handle(handlerInput : HandlerInput) : Response {
-		const speechText = "Carnet d'adresse ouvert";  // add owner and number of contacts to message
+		const speechText = "Carnet d'adresse ouvert\n" + MSG_HELP_CALL;  // add owner and number of contacts to message
 
 		return handlerInput.responseBuilder
 			.speak(speechText)
 			.reprompt(speechText)
-			.withSimpleCard("Bienvenu dans votre carnet d'adresses", speechText)  // title & text
+			.withSimpleCard(APP_NAME, speechText)  // title & text
 			.getResponse();
 	},
 };
@@ -81,7 +112,6 @@ const SessionEndedRequestHandler : RequestHandler = {
 	},
 	handle(handlerInput : HandlerInput) : Response {
 		console.log(`Session ended with reason: ${(handlerInput.requestEnvelope.request as SessionEndedRequest).reason}`);
-
 		return handlerInput.responseBuilder.getResponse();
 	},
 };
@@ -97,12 +127,12 @@ const HelpIntentHandler : RequestHandler = {
 			&& request.intent.name === 'AMAZON.HelpIntent';
 	},
 	handle(handlerInput : HandlerInput) : Response {
-		const speechText = 'You can ask me the weather!';
+		const speechText = MSG_HELP;
 
 		return handlerInput.responseBuilder
 			.speak(speechText)
 			.reprompt(speechText)
-			.withSimpleCard('You can ask me the weather!', speechText)
+			.withSimpleCard(APP_NAME, speechText)
 			.getResponse();
 	},
 };
@@ -114,17 +144,61 @@ const CancelAndStopIntentHandler : RequestHandler = {
 			&& (request.intent.name === 'AMAZON.CancelIntent'
 				 || request.intent.name === 'AMAZON.StopIntent');
 	},
-	handle(handlerInput : HandlerInput) : Response {
-		const speechText = 'Goodbye!';
-
+	async handle(handlerInput : HandlerInput) : Promise<Response> {
+		const speechText = MSG_STOP;
+		await send_to_mqtt(`ATH`);
+	
 		return handlerInput.responseBuilder
 			.speak(speechText)
-			.withSimpleCard('Goodbye!', speechText)
+			.withSimpleCard(APP_NAME, speechText)
 			.withShouldEndSession(true)
 			.getResponse();
 	},
 };
 
+const RegisterIntentHandler : RequestHandler = {
+	canHandle(handlerInput : HandlerInput) : boolean {
+		const request = handlerInput.requestEnvelope.request;
+		return request.type === 'IntentRequest'
+			&& (
+				request.intent.name === 'Register'
+				|| request.intent.name === 'Pairing'
+			);
+	},
+	async handle(handlerInput : HandlerInput) : Promise<Response> {
+		const request = handlerInput.requestEnvelope.request;
+		const alexaId = get_alexa_id(handlerInput);
+
+		var speechText : string | undefined = undefined;
+		try {
+			var callerId : string | undefined = undefined;
+			
+			if (request.type !== 'IntentRequest')
+				throw new Error("request.type !== 'IntentRequest'");
+
+			if (request.intent.slots === undefined)
+				throw new Error("request.intent.slots === undefined");
+
+			var callerIdSlot = request.intent.slots["callerId"] || request.intent.slots["CallerId"]
+				|| request.intent.slots["landlineNumber"] || request.intent.slots["LandlineNumber"];
+			callerId = callerIdSlot?.value;
+
+			throwIfUndefined(callerId, "callerId");
+			check_caller_id(callerId);
+			await set_caller_id(alexaId, callerId);
+			
+			speechText = `Boitier de numérotation connecté numéro de ${callerId} enregistré.`;
+		
+		} catch (ex: Error | any) {
+			speechText = `Echec de l'enregistrement. ${ex?.message}`;
+		}
+
+		return handlerInput.responseBuilder
+			.speak(speechText)
+			.withSimpleCard(APP_NAME, speechText)
+			.getResponse();
+	},
+};
 
 const ListContactsIntentHandler : RequestHandler = {
 	canHandle(handlerInput : HandlerInput) : boolean {
@@ -132,23 +206,42 @@ const ListContactsIntentHandler : RequestHandler = {
 		return request.type === 'IntentRequest'
 			&& request.intent.name === 'ListContacts';
 	},
-	handle(handlerInput : HandlerInput) : Response {
+	async handle(handlerInput : HandlerInput) : Promise<Response> {
+		console.log("handlerInput", handlerInput);
 		console.log("requestEnvelope", handlerInput.requestEnvelope);
 
-		const request = handlerInput.requestEnvelope.request;
+		var speechText: string = "";
+		var displayText: string = "";
+		try {
 
-        const userId = handlerInput.requestEnvelope.session?.user?.userId;
-        const shortId = userId?.split('.')?.pop()?.substr(0,8);
-        console.log("userId", userId);
-        console.log("shortId", shortId);
+			const request = handlerInput.requestEnvelope.request;
+			const alexaId = get_alexa_id(handlerInput);
 
-        // https://developer.amazon.com/en-US/docs/alexa/custom-skills/speech-synthesis-markup-language-ssml-reference.html
-        // Use also <say-as interpret-as='telephone'>2025551212</say-as>.
-        var speechText = `<speak>Vos contacts : Maman, Manou, Petit Claude, Nicolas. Pour editer vos contacts, allez sur http://app.kljh.org/calepin . Votre identifiant : <say-as interpret-as='spell-out'>${shortId}</say-as> </speak>`;
-        var displayText = `Vos contacts : Maman, Manou, Petit Claude, Nicolas.\r\nPour editer vos contacts, allez sur http://app.kljh.org/calepin \r\nVotre identifiant : ${shortId}.`;
-		return handlerInput.responseBuilder
+			// https://developer.amazon.com/en-US/docs/alexa/custom-skills/speech-synthesis-markup-language-ssml-reference.html
+        	speechText = `<speak>Votre identifiant Alexa: <say-as interpret-as='spell-out'>${alexaId}</say-as> </speak>`;
+        	displayText = `Votre identifiant Alexa: ${alexaId}.`;
+			
+			var users = await read_json_file("kalepin", "users.json");
+			console.log("users", users);
+			var contacts = users[alexaId]?.contacts;
+            if (!contacts) {
+                speechText = MSG_CONTACTS_EMPTY + "\n" + speechText;
+                displayText = MSG_CONTACTS_EMPTY + "\n" + displayText;
+            } else {
+				var contact_names = Object.keys(contacts); // .map((name) => toTitleCase(name));
+				speechText = "Vos contacts:" + "\n" + contact_names.join(", ") + ".";
+                displayText = "Vos contacts:" + "\n" + contact_names.join(", ") + "." + "\n" + displayText;
+            }
+        }
+        catch (ex) {
+            console.log("ListContactsIntentHandler", ex);
+            speechText = MSG_ERR_CONTACT + "\n" + speechText + "\n" + ex;
+			displayText = MSG_ERR_CONTACT + "\n" + displayText + "\n" + ex;
+        }
+
+        return handlerInput.responseBuilder
 			.speak(speechText)
-			.withSimpleCard('Mon petit calepin.', displayText)
+			.withSimpleCard(APP_NAME, displayText)
 			.getResponse();
 	},
 };
@@ -161,21 +254,36 @@ const AddContactIntentHandler : RequestHandler = {
 				request.intent.name === 'AjouteNumero'
 				|| request.intent.name === 'AddContact' );
 	},
-	handle(handlerInput : HandlerInput) : Response {
-		const request = handlerInput.requestEnvelope.request;
+	async handle(handlerInput : HandlerInput) : Promise<Response> {
+		var speechText: string = "";
+		try {
+			const request = handlerInput.requestEnvelope.request;
+			const alexaId = get_alexa_id(handlerInput);
 
-		var speechText : string = "Il me manque des infos";
-		if (request.type === 'IntentRequest')
-		if (request.intent.slots !== undefined)
-		{
-			var contactName = request.intent.slots["ContactName"].value;
-			var contactNumber = request.intent.slots["ContactNumber"].value;
-			speechText = `Je rajoute ${contactName} au ${contactNumber}`;
-		}
+			if (request.type !== 'IntentRequest')
+				throw new Error("request.type !== 'IntentRequest'");
+
+			if (request.intent.slots === undefined)
+				throw new Error("request.intent.slots === undefined");
+
+			var contactNameSlot = request.intent.slots["ContactName"] || request.intent.slots["contactName"];
+			var contactNumberSlot = request.intent.slots["ContactNumber"] || request.intent.slots["contactNumber"];
+			var contactName = contactNameSlot?.value;
+			var contactNumber = contactNumberSlot?.value;
+
+			await add_contact_number(alexaId, contactName, contactNumber);
+
+			throwIfUndefined(contactName, "contactName");
+			speechText = `Nouveau contact ${toTitleCase(contactName)} ajouté : ${contactNumber}\n` + MSG_HELP_CALL;
+
+		} catch (ex) {
+            console.log("AddContactIntentHandler", ex);
+            speechText = MSG_ERR_NEW_CONTACT + "\n" + ex;
+        }
 
 		return handlerInput.responseBuilder
 			.speak(speechText)
-			.withSimpleCard('Mon petit calepin.', speechText)
+			.withSimpleCard(APP_NAME, speechText)
 			.getResponse();
 	},
 };
@@ -192,24 +300,62 @@ const DialNumberIntentHandler : RequestHandler = {
 	},
 	async handle(handlerInput : HandlerInput) : Promise<Response> {
 		const request = handlerInput.requestEnvelope.request;
-		var contactName : string | undefined = "no slot";
+		const alexaId = get_alexa_id(handlerInput);
 
-		if (request.type === 'IntentRequest')
-		if (request.intent.slots !== undefined)
-		{
-			contactName = request.intent.slots["ContactName"]?.value;
+		var speechText : string | undefined = undefined;
+		try {
+
+			var callerId : string | undefined = undefined;
+			var contactName : string | undefined = undefined;
+			var contactNumber : string | undefined = undefined;
+			
+			if (request.type !== 'IntentRequest')
+				throw new Error("request.type !== 'IntentRequest'");
+
+			if (request.intent.slots === undefined)
+				throw new Error("request.intent.slots === undefined");
+
+			var contactNameSlot = request.intent.slots["ContactName"] || request.intent.slots["contactName"];
+			if (contactNameSlot !== undefined) {
+				var contactName = contactNameSlot?.value;
+				try { contactNumber = await get_contact_number(alexaId, contactName);
+				} catch (ex) {} // console.log("get_contact_number", ex); }
+			} else {
+				var contactNumberSlot = request.intent.slots["ContactNumber"] || request.intent.slots["contactNumber"];
+				contactNumber = contactNumberSlot?.value;
+			}
+			
+			try { callerId = await get_caller_id(alexaId);
+			} catch (ex) {} // console.log("get_caller_id", ex); }
+
+			throwIfUndefined(contactName, "contactName");
+			
+			if (!contactNumber) {
+				speechText = `Contact ${toTitleCase(contactName)} non trouvé dans votre carnet d'adresse.\n` + MSG_HELP_ADD;
+			} else if (!callerId) {
+				speechText = MSG_ERR_NO_CALLER_ID;
+			} else {
+				speechText = `Je joins ${toTitleCase(contactName)} au ${contactNumber}.`;
+			
+				// var bSent = await send_text("MonCalepin", 33_781_385459,
+				// 	`Bonjour ${toTitleCase(contactName)}, peux-tu me rappeler ?.`);
+				// if (!bSent)
+				// 	speechText = `Echec de l'envoi du message à ${toTitleCase(contactName)}.`;
+				console.log(speechText);
+				
+				var bOk = await try_dial_number(contactName, contactNumber);
+				if (!bOk)
+					speechText = `Echec de la numérotation du numéro de ${toTitleCase(contactName)} ${contactNumber}.`;
+			}
+		} catch (ex: Error | any) {
+			console.log("DialNumberIntentHandler", ex);
+			if (!speechText)
+				speechText = `Echec de la numérotation. ${ex?.message}`;
 		}
-
-		var speechText = `J'envoie un message \xE0 ${contactName}.`;
-
-		var bSent = await send_text("MonCalepin", 33_781_385459,
-			`Bonjour ${contactName}, peux-tu me rappeler ?.`);
-		if (!bSent)
-			speechText = `Echec de l'envoi du message \xE0 ${contactName}.`;
 
 		return handlerInput.responseBuilder
 			.speak(speechText)
-			.withSimpleCard('Mon petit calepin.', speechText)
+			.withSimpleCard(APP_NAME, speechText)
 			.getResponse();
 	},
 };
@@ -227,7 +373,7 @@ const DialRecentIntentHandler : RequestHandler = {
 
 		return handlerInput.responseBuilder
 			.speak(speechText)
-			.withSimpleCard('Mon petit calepin.', speechText)
+			.withSimpleCard(APP_NAME, speechText)
 			.getResponse();
 	},
 };
@@ -248,7 +394,7 @@ const YesIntentHandler : RequestHandler = {
 
         return handlerInput.responseBuilder
 			.speak("J'appelle")
-			// .withSimpleCard('The weather today is sunny.', speechText)
+			// .withSimpleCard(APP_NAME, speechText)
 			.getResponse();
     }
 }
@@ -262,7 +408,7 @@ const NoIntentHandler : RequestHandler = {
     handle(handlerInput : HandlerInput) : Response {
         return handlerInput.responseBuilder
 			.speak("Ok")
-			// .withSimpleCard('The weather today is sunny.', speechText)
+			// .withSimpleCard(APP_NAME, speechText)
 			.getResponse();
     }
 }
@@ -290,46 +436,16 @@ const ErrorHandler : ErrorHandler = {
 
 		return handlerInput.responseBuilder
 			.speak(speechText)
-			.withSimpleCard('Mon petit calepin.', error.message)
+			.withSimpleCard(APP_NAME, error.message)
 			.reprompt(speechText)
 			.getResponse();
 	}
 };
 
-
-// sender: "MonCalepin",
-// recipient: 33781385459
-// message: `Bonjour ${contactName}, peux-tu me rappeler ?.`,
-async function send_text(sender: string, recipient : number, message: string) {
-	// https://gatewayapi.com/docs/apis/rest/
-
-	// URL json or encoded (below)
-	// curl -v "https://gatewayapi.eu/rest/mtsms" -u "%apigateway_token%": -d sender="MonCalepin"
-	//  -d message="Hello World" -d recipients.0.msisdn=33781385459
-
-	const url = "https://gatewayapi.eu/rest/mtsms";
-    const token = process.env.GATEWAYAPI_TOKEN;
-	const response = await fetch(url, {
-		method: 'POST',
-		body: JSON.stringify({
-			sender,
-			message,
-			"recipients": [ { "msisdn": recipient } ]
-		}),
-		headers: {
-			'Content-Type': 'application/json',
-			"Authorization": `Token ${token}`,
-		}
-	});
-
-	if (!response.ok) { /* Handle */ }
-	if (response.body !== null) { }
-	return response.ok;
-}
-
-export var handler = SkillBuilders.custom()
+const skill = SkillBuilders.custom()
 	.addRequestHandlers(
 		LaunchRequestHandler,
+		RegisterIntentHandler,
 		ListContactsIntentHandler,
 		AddContactIntentHandler,
 		DialNumberIntentHandler,
@@ -341,4 +457,44 @@ export var handler = SkillBuilders.custom()
 		SessionEndedRequestHandler,
 	)
 	.addErrorHandlers(ErrorHandler)
-	.lambda();
+	.create();
+
+export const handler = async (event : RequestEnvelope, context? : any) => skill.invoke(event, context);
+
+// utility functions
+
+function get_alexa_id(handlerInput : HandlerInput) : string {	
+	const alexaUserId = handlerInput.requestEnvelope.session?.user?.userId;
+	// console.log("alexaUserId", alexaUserId);
+	if (alexaUserId === undefined)
+		throw new Error("Alexa userId not available");
+	const alexaShortId : string = alexaUserId.split(".").pop() || alexaUserId;
+	return alexaShortId;
+}
+
+async function async_sleep(ms : number) : Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function try_dial_number(contactName? : string, contactNumber? : string) : Promise<boolean> {
+	try {
+		if (!contactNumber)
+			throw new Error("Contact number not specified");
+		await send_to_mqtt(`ATD ${contactNumber};`);
+		await async_sleep(10000);
+		await send_to_mqtt(`ATH`);
+		return true;
+	} catch (ex) {
+		console.log("send_to_mqtt", ex);
+		return false;
+	}
+}
+
+function throwIfUndefined<T>(x: T | undefined, name: string): asserts x is T {
+    if (typeof x === "undefined") throw new Error(`Unexpected undefined value for ${name}`);
+}
+
+function check_caller_id(callerId: string) {
+	if (callerId !== "0235976730")
+		throw new Error(`Le numéro d'enregistrement ${callerId} n'est pas valide. Verifiez l'étiquette sous le boitier connecté.`);
+}
