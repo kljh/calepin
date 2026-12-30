@@ -24,13 +24,15 @@ import {
 	send_to_mqtt,
 } from './mqtt.js';
 
+import { hash } from "node:crypto";
+
 const APP_NAME = "Mon Petit Calepin";
-const MSG_HELP_CALL = `Pour composer un numéro, dites 'Ouvrir ${APP_NAME}' puis 'Avec ${APP_NAME}, composer le numéro de Gabriel'.\n`
-const MSG_HELP_ADD = `Pour ajouter un contact, dites par exemple: 'Avec ${APP_NAME}, ajouter le numéro 0607080900 pour Maman'.\n`
+const MSG_HELP_CALL = `Pour composer un numéro, dites 'Ouvrir ${APP_NAME}', puis, 'Avec ${APP_NAME}, composer le numéro de Maman'.\n`
+const MSG_HELP_ADD = `Pour ajouter un contact, dites par exemple: 'Avec ${APP_NAME}, ajoute Mami avec le numéro 0607080900'.\n`
 				+ `Pour lister les contacts enregistrés, dites: 'Avec ${APP_NAME}, lister mes contacts'.`;
 				// Pour éditer vos contacts, allez sur https://app.kljh.org/calepin
 const MSG_HELP_CALLER_ID = 
-				`Pour associer un boitier, dites: 'Avec ${APP_NAME}, associer avec mon boîtier DTMF connecté 9753186420'.\n`
+				`Pour associer un boitier, dites: 'Avec ${APP_NAME}, code de mon appareil 0908070605'.\n`
 				// + "Pour plus d'informations, allez sur https://app.kljh.org/calepin";
 const MSG_HELP = `Ce skill permet d'utiliser votre ligne fixe à la voix.\n` + MSG_HELP_CALL ;
 
@@ -91,7 +93,7 @@ const LaunchRequestHandler : RequestHandler = {
 		return request.type === 'LaunchRequest';
 	},
 	handle(handlerInput : HandlerInput) : Response {
-		const speechText = "Carnet d'adresse ouvert\n" + MSG_HELP_CALL;  // add owner and number of contacts to message
+		const speechText = "Carnet d'adresse ouvert.\n" + MSG_HELP_CALL;  // add owner and number of contacts to message
 
 		return handlerInput.responseBuilder
 			.speak(speechText)
@@ -163,6 +165,7 @@ const RegisterIntentHandler : RequestHandler = {
 			&& (
 				request.intent.name === 'Register'
 				|| request.intent.name === 'Pairing'
+                || request.intent.name === 'PairingDevice'
 			);
 	},
 	async handle(handlerInput : HandlerInput) : Promise<Response> {
@@ -179,7 +182,8 @@ const RegisterIntentHandler : RequestHandler = {
 			if (request.intent.slots === undefined)
 				throw new Error("request.intent.slots === undefined");
 
-			var callerIdSlot = request.intent.slots["callerId"] || request.intent.slots["CallerId"]
+			var callerIdSlot = request.intent.slots["DeviceKey"] 
+                || request.intent.slots["callerId"] || request.intent.slots["CallerId"]
 				|| request.intent.slots["landlineNumber"] || request.intent.slots["LandlineNumber"];
 			callerId = callerIdSlot?.value;
 
@@ -187,7 +191,7 @@ const RegisterIntentHandler : RequestHandler = {
 			check_caller_id(callerId);
 			await set_caller_id(alexaId, callerId);
 			
-			speechText = `Boitier de numérotation connecté numéro de ${callerId} enregistré.`;
+			speechText = `Boitier de numérotation connecté numéro ${callerId} enregistré.`;
 		
 		} catch (ex: Error | any) {
 			speechText = `Echec de l'enregistrement. ${ex?.message}`;
@@ -274,7 +278,7 @@ const AddContactIntentHandler : RequestHandler = {
 			await add_contact_number(alexaId, contactName, contactNumber);
 
 			throwIfUndefined(contactName, "contactName");
-			speechText = `Nouveau contact ${toTitleCase(contactName)} ajouté : ${contactNumber}\n` + MSG_HELP_CALL;
+			speechText = `Nouveau contact ${toTitleCase(contactName)} ajouté : ${contactNumber}.\n` + MSG_HELP_CALL;
 
 		} catch (ex) {
             console.log("AddContactIntentHandler", ex);
@@ -468,7 +472,9 @@ function get_alexa_id(handlerInput : HandlerInput) : string {
 	// console.log("alexaUserId", alexaUserId);
 	if (alexaUserId === undefined)
 		throw new Error("Alexa userId not available");
-	const alexaShortId : string = alexaUserId.split(".").pop() || alexaUserId;
+
+	// const alexaShortId : string = alexaUserId.split(".").pop() || alexaUserId;
+	const alexaShortId = hash("sha256", alexaUserId, "hex").substring(0, 18);
 	return alexaShortId;
 }
 

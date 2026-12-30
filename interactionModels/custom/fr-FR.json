@@ -100,7 +100,8 @@
                     ],
                     "samples": [
                         "Code de mon appareil {DeviceKey}",
-                        "Associe mon périphérique {DeviceKey}"
+                        "Associe avec mon périphérique {DeviceKey}",
+                        "Associe avec mon boîtier DTMF connecté {DeviceKey}"
                     ]
                 }
             ],
