@@ -27,7 +27,7 @@ import {
 import { hash } from "node:crypto";
 
 const APP_NAME = "Mon Petit Calepin";
-const MSG_HELP_CALL = `Pour composer un numéro, dites 'Ouvrir ${APP_NAME}', puis, 'Avec ${APP_NAME}, composer le numéro de Maman'.\n`
+const MSG_HELP_CALL = `Pour composer un numéro, dites 'Ouvrir ${APP_NAME}', puis, 'Composer le numéro de Maman'.\n`
 const MSG_HELP_ADD = `Pour ajouter un contact, dites par exemple: 'Avec ${APP_NAME}, ajoute Mami avec le numéro 0607080900'.\n`
 				+ `Pour lister les contacts enregistrés, dites: 'Avec ${APP_NAME}, lister mes contacts'.`;
 				// Pour éditer vos contacts, allez sur https://app.kljh.org/calepin
@@ -77,11 +77,6 @@ Supported Intent requests :
 	Active only on screen devices where it exits the skill and returns customers to the home screen.
 	Utterances : Alexa, go to the home screen
 
-	ComposeNumero
-	Dial a phone number from Name.
-	Utterances : Alexa, va chercher {AMAZON.FirstName}
-
-
 */
 
 
@@ -93,7 +88,7 @@ const LaunchRequestHandler : RequestHandler = {
 		return request.type === 'LaunchRequest';
 	},
 	handle(handlerInput : HandlerInput) : Response {
-		const speechText = "Carnet d'adresse ouvert.\n" + MSG_HELP_CALL;  // add owner and number of contacts to message
+		const speechText = "Carnet d'adresses ouvert.";
 
 		return handlerInput.responseBuilder
 			.speak(speechText)
